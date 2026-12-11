@@ -420,6 +420,7 @@ fn sync_skills(home: &Path, config: &Config, dry_run: bool) -> Result<usize, Str
     }
 
     let mut count = 0;
+    let mut failed_links = 0usize;
     let mut entries: Vec<_> = fs::read_dir(&skills_dir)
         .map_err(|err| {
             format!(
@@ -490,16 +491,26 @@ fn sync_skills(home: &Path, config: &Config, dry_run: bool) -> Result<usize, Str
                             item.display(),
                             err
                         );
+                        failed_links += 1;
                     }
                 }
             }
             count += 1;
         }
     }
+
+    // Report both failure categories after trying every independent target.
+    let mut failures = Vec::new();
     if failed_targets > 0 {
-        return Err(format!(
-            "Skills: {failed_targets} target(s) could not be prepared"
+        failures.push(format!("{failed_targets} target(s) could not be prepared"));
+    }
+    if failed_links > 0 {
+        failures.push(format!(
+            "{failed_links} required link(s) could not be created"
         ));
+    }
+    if !failures.is_empty() {
+        return Err(format!("Skills: {}", failures.join("; ")));
     }
     Ok(count)
 }

@@ -215,6 +215,59 @@ fn default_sync_links_skills_into_configured_target() {
 }
 
 #[test]
+fn required_link_failure_fails_sync_but_keeps_later_targets() {
+    use std::os::unix::fs::symlink;
+
+    let home = unique_temp("required-link-failure");
+    let source = home.join("src");
+    let skill_name = "example-long-skill-name";
+    write_skill(&source, skill_name, default_skill_body());
+    let source_skill = source.join(skill_name);
+    let good_target = home.join("good");
+    let bad_dir = home.join("bad");
+    fs::create_dir(&bad_dir).unwrap();
+
+    let limit = Command::new("getconf")
+        .arg("PATH_MAX")
+        .arg(&home)
+        .output()
+        .expect("run getconf PATH_MAX");
+    assert!(limit.status.success(), "{}", stderr(&limit));
+    let path_max: usize = stdout(&limit).trim().parse().expect("numeric PATH_MAX");
+
+    // Keep the padding in the raw spelling: the directory fits, but the link path does not.
+    let prefix = format!("{}/", home.display());
+    let padding = (path_max - 4 - prefix.len() - "bad".len()) / 2;
+    let bad_target = format!("{prefix}{}bad", "./".repeat(padding));
+    assert!(fs::metadata(&bad_target).unwrap().is_dir());
+    let bad_dest = Path::new(&bad_target).join(skill_name);
+    assert!(bad_dest.as_os_str().len() >= path_max);
+    symlink(&source_skill, &bad_dest).expect_err("padded destination must refuse link creation");
+
+    // The same link works with the short spelling, so permissions cannot explain the failure.
+    let short_dest = bad_dir.join(skill_name);
+    symlink(&source_skill, &short_dest).unwrap();
+    fs::remove_file(&short_dest).unwrap();
+
+    write_config(
+        &home,
+        &format!("[skills]\nsource = {source:?}\ntargets = [{bad_target:?}, {good_target:?}]\n"),
+    );
+    let out = run_in_home(&home, &[]);
+    let diagnostics = format!("{}{}", stdout(&out), stderr(&out));
+    let installed = fs::read_link(good_target.join(skill_name));
+    fs::remove_dir_all(&home).ok();
+
+    assert!(diagnostics.contains("Skills: cannot link"), "{diagnostics}");
+    assert_eq!(installed.unwrap(), source_skill);
+    assert!(!out.status.success(), "required link failed: {diagnostics}");
+    assert!(
+        !diagnostics.contains("✓  Skills:"),
+        "must not claim success after a required link failed: {diagnostics}"
+    );
+}
+
+#[test]
 fn default_sync_preserves_correct_symlink_identity_on_rerun() {
     use std::os::unix::fs::MetadataExt;
 
