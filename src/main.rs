@@ -466,6 +466,13 @@ fn sync_skills(home: &Path, config: &Config, dry_run: bool) -> Result<usize, Str
                     if let Ok(meta) = fs::symlink_metadata(&dest) {
                         if meta.file_type().is_symlink() {
                             if is_managed_symlink(&dest, &source_dir) {
+                                // Exact text is only enough once ownership is established:
+                                // relative link text resolves from the target directory.
+                                if fs::read_link(&dest)
+                                    .is_ok_and(|target| target.as_os_str() == item.as_os_str())
+                                {
+                                    continue;
+                                }
                                 fs::remove_file(&dest).ok();
                             } else {
                                 eprintln!("⚠  Skills: leaving existing symlink {}", dest.display());

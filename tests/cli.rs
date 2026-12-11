@@ -215,6 +215,88 @@ fn default_sync_links_skills_into_configured_target() {
 }
 
 #[test]
+fn default_sync_preserves_correct_symlink_identity_on_rerun() {
+    use std::os::unix::fs::MetadataExt;
+
+    let home = unique_temp("stable-link");
+    let source = home.join("receptors");
+    write_skill(&source, "alpha", default_skill_body());
+    let target = home.join("out");
+    write_config(
+        &home,
+        &format!("[skills]\nsource = {source:?}\ntargets = [{target:?}]\nskip = []\n"),
+    );
+
+    let first = run_in_home(&home, &[]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let dest = target.join("alpha");
+    let before = fs::symlink_metadata(&dest).unwrap();
+    assert!(before.is_symlink());
+    assert_eq!(fs::read_link(&dest).unwrap(), source.join("alpha"));
+
+    // Keep the original symlink inode alive so a replacement cannot reuse it.
+    let original = home.join("original-link");
+    fs::hard_link(&dest, &original).unwrap();
+    let held = fs::symlink_metadata(&original).unwrap();
+    assert!(
+        held.is_symlink(),
+        "the hard link must not follow the symlink"
+    );
+    assert_eq!((held.dev(), held.ino()), (before.dev(), before.ino()));
+
+    let second = run_in_home(&home, &[]);
+    assert!(second.status.success(), "{}", stderr(&second));
+    let after = fs::symlink_metadata(&dest).unwrap();
+    fs::remove_dir_all(&home).ok();
+    assert!(after.is_symlink());
+    assert_eq!(
+        (after.dev(), after.ino()),
+        (before.dev(), before.ino()),
+        "the second sync must not replace the correct symlink"
+    );
+}
+
+#[test]
+fn default_sync_warns_and_leaves_foreign_symlink_with_matching_text() {
+    let home = unique_temp("foreign-matching-link");
+    let working_dir = home.join("cwd");
+    write_skill(&working_dir.join("~fixture"), "alpha", default_skill_body());
+    let target = home.join("out");
+    fs::create_dir_all(&target).unwrap();
+    write_config(
+        &home,
+        &format!("[skills]\nsource = \"~fixture\"\ntargets = [{target:?}]\n"),
+    );
+
+    // This text resolves from the target directory, not the command's cwd.
+    let dest = target.join("alpha");
+    let expected_link_text = Path::new("~fixture/alpha");
+    std::os::unix::fs::symlink(expected_link_text, &dest).unwrap();
+
+    let out = bin()
+        .current_dir(&working_dir)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .output()
+        .expect("run synaxis");
+    let actual_link_text = fs::read_link(&dest);
+    fs::remove_dir_all(&home).ok();
+
+    let diagnostics = stderr(&out);
+    assert!(out.status.success(), "{diagnostics}");
+    assert_eq!(
+        actual_link_text.unwrap().as_os_str(),
+        expected_link_text.as_os_str()
+    );
+    assert!(
+        diagnostics.contains(&format!("leaving existing symlink {}", dest.display())),
+        "stderr: {diagnostics}"
+    );
+}
+
+#[test]
 fn full_sync_writes_mcp_and_invokes_fake_bunx() {
     let home = unique_temp("full");
     let source = home.join("receptors");
